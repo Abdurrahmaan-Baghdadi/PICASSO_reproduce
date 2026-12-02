@@ -1,0 +1,10 @@
+# Tested versions (macOS, Python 3.11). The demo needs no torch; for the optional concept stain map
+# (README section 5) also: torch==2.15.0 torchvision==0.29.2 timm==1.0.31 (tested with Python 3.14).
+numpy==2.5.5
+pillow==13.0.0
+matplotlib==3.11.2
+openslide-bin==4.0.1.2
+openslide-python==1.4.7
+gradio==6.32.0
+jupyterlab==4.6.6
+ipykernel==7.4.0

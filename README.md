@@ -32,11 +32,14 @@ GPUS="0 1 2 3 4 5 6 7" bash pipeline/03_embed.sh   # Virchow2 CLS per tile
 bash pipeline/04_build_store.sh                    # train / val / test split by slide (80/10/10)
 ```
 
-The slide list is `manifests/tcga_dx_all.csv`. To refresh it from the GDC, run
-`scripts/gdc_list.sh` and `scripts/make_manifest.py`.
+The slide list is `manifests/tcga_dx_all.csv`. It is not in the repository (no data is): build it from
+the GDC with
+`bash scripts/gdc_list.sh > list.tsv && python scripts/make_manifest.py --input list.tsv --out manifests/tcga_dx_all.csv`.
 
 To train on some cancer types only, for example brain tumours, see
 [docs/train_on_subset.md](docs/train_on_subset.md).
+To train the SAE on TRIDENT features, with Virchow2 or UNI2, and compare the two, see
+[docs/uni2_ablations.md](docs/uni2_ablations.md).
 
 ### SAE (stage 5)
 
@@ -72,8 +75,9 @@ writes the tile next to one generated tile per strength.
 | Other scripts | What they do |
 |---|---|
 | `scripts/concept_intervention.py` | Intervention on test tiles, with numbers |
+| `scripts/concept_steer.py` | Raise and remove concepts (PICASSO's two tests), on a slide or the test pairs, with numbers |
 | `scripts/find_concepts.py` | Concepts that track a pixel measure, with example tiles |
-| `scripts/sae_recon_gen.py` | Checks that SAE-reconstructed embeddings still generate faithful tiles |
+| `scripts/sae_recon_gen.py` | Gate G7: Emb2Img from SAE reconstructions vs original class tokens (`submit.sh sae-recon-gen`) |
 | `scripts/cfg_sweep.sh` | Closed-loop score across guidance scales |
 
 ## Resources

@@ -16,7 +16,10 @@ Optional parts:
   * test-set colour scale: concept_ref.npz from demo/concept_reference.py;
   * Emb2Img concept series: DEMO_PRIVATE=1 and steer/{raise_<c>.jpg, summary.json} from
     scripts/concept_steer.py. An Emb2Img model trained on controlled-access tiles makes private outputs;
-  * concept descriptions and the concept to open on: descriptions.json (see demo/README.md).
+  * concept descriptions and the concept to open on: descriptions.json (see demo/README.md);
+  * expert review: DEMO_REVIEW=1 opens the review panel with descriptions hidden; review_list.json
+    (demo/make_review_list.py) sets the concepts to rate; ratings go to DEMO_REVIEW_DIR (default:
+    <data folder>/reviews). Guidelines and storage: demo/review.py.
 """
 import json, os, pathlib, re, sys, threading
 
@@ -24,6 +27,7 @@ import gradio as gr
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from concept_core import ConceptDemo, colorbar  # noqa: E402
+import review as rv  # noqa: E402
 
 _data = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("DEMO_DATA")
 if not _data:
@@ -42,7 +46,12 @@ PRIVATE = os.environ.get("DEMO_PRIVATE", "0") == "1"
 STEER = CACHE / "steer"
 STEER_SUMMARY = json.loads((STEER / "summary.json").read_text()) if (STEER / "summary.json").exists() else None
 SAE_NAME = pathlib.Path(D.meta["sae"]).parent.name
+REVIEW = os.environ.get("DEMO_REVIEW", "0") == "1"
+RS = rv.ReviewStore(CACHE, os.environ.get("DEMO_REVIEW_DIR"), SAE_NAME, D.meta["slide_id"])
+RS.concepts = [c for c in RS.concepts if D.frequency(c) > 0]      # only concepts active on this slide
 START_FOCUS = D.start_concept       # descriptions.json "start_concept", when it is active on this slide
+if REVIEW and RS.concepts:
+    START_FOCUS = RS.concepts[0]
 # otherwise the tile nearest the middle of the tissue
 START = D.best_tile(START_FOCUS) if START_FOCUS is not None else \
     int(((D.coords - D.coords.mean(0)) ** 2).sum(1).argmin())
@@ -307,12 +316,73 @@ def run_masking_test(choice, i, stain_label):
             f"{100 * t['bottom']:.0f}%. The map **{verdict}** on this tile.")
 
 
+# --- expert review (demo/review.py) -------------------------------------------------------------
+def review_choices(reviewer):
+    done = RS.answers(reviewer or "")
+    n = len(RS.concepts)
+    return [(f"{k + 1}/{n} · #{c}" + ("  ✓ rated" if c in done else ""), str(c)) for k, c in enumerate(RS.concepts)]
+
+
+def review_progress(reviewer):
+    if not RS.concepts:
+        return "No review list in this data folder: rate whichever concept is shown (pick one in the dropdown above)."
+    done = RS.answers(reviewer or "")
+    k = sum(c in done for c in RS.concepts)
+    return f"**{k} of {len(RS.concepts)}** concepts on the review list rated" + ("" if reviewer else " (enter your name to save and to see your progress)")
+
+
+def reveal_text(c):
+    d = D.description(c)
+    return (f"**Our description of #{c}** (shown only after your rating; unvalidated, by a non-pathologist, "
+            f"from the {d[1]}): *{d[0]}*" if d else f"We have no description of #{c}.")
+
+
+def form_values(choice, reviewer):
+    """The rating form for the concept in the main dropdown, filled with this reviewer's saved answer."""
+    if not choice:
+        return ("Pick a concept first.", None, "", None, [], None, None, 3, "", "")
+    c = concept_id(choice)
+    a = RS.answers(reviewer or "").get(c)
+    head = f"### Your rating of #{c}" + ("  (saved earlier: change and save again to update)" if a else "")
+    if not a:
+        return (head, None, "", None, [], None, None if PRIVATE else "Not shown", 3, "", "")
+    useful = [u for u in a.get("useful_for", "").split("; ") if u in rv.USEFUL]
+    return (head, a.get("coherent") or None, a.get("shows", ""), a.get("category") or None, useful,
+            a.get("slide_map") or None, a.get("emb2img_raise") or None, int(a.get("confidence") or 3),
+            a.get("comment", ""), reveal_text(c))
+
+
+def save_rating(reviewer, choice, coherent, shows, category, useful, slide_map, emb, conf, comment, desc_shown):
+    keep = (gr.update(), gr.update(), gr.update(), gr.update())
+    if not (reviewer or "").strip():
+        return ("Enter your name at the top of the review panel first.", *keep)
+    if not choice or not coherent or not category:
+        return ("Please answer at least *One coherent feature?* and *Category*.", *keep)
+    c = concept_id(choice)
+    path = RS.save(reviewer, c, coherent=coherent, shows=(shows or "").strip(), category=category,
+                   useful_for="; ".join(useful or []), slide_map=slide_map or "", emb2img_raise=emb or "",
+                   confidence=int(conf), comment=(comment or "").strip(), descriptions_hidden=not desc_shown)
+    return (f"Saved your rating of #{c} to `{path}`.", gr.update(value=str(path), visible=True), reveal_text(c),
+            gr.update(choices=review_choices(reviewer)), review_progress(reviewer))
+
+
 # --- page ---------------------------------------------------------------------------------------
 with gr.Blocks(title="SAE concept demo") as app:
     gr.Markdown(HEADER)
     state = gr.State(START)
+    with gr.Accordion("Expert review: guidelines, your name and the concepts to rate", open=REVIEW):
+        with gr.Accordion("Guidelines for reviewers (please read first)", open=REVIEW):
+            gr.Markdown(rv.GUIDELINES.replace("{ref}", REF_TEXT if D.ref else "this slide only"))
+        with gr.Row():
+            reviewer = gr.Textbox(label="Your name (ratings are saved under it)", scale=2)
+            review_pick = gr.Dropdown(label="Concept on the review list", choices=review_choices(""),
+                                      value=str(RS.concepts[0]) if RS.concepts else None, scale=3,
+                                      visible=bool(RS.concepts))
+            prev_btn = gr.Button("◀ Previous", visible=bool(RS.concepts), scale=1)
+            next_btn = gr.Button("Next ▶", visible=bool(RS.concepts), scale=1)
+        progress = gr.Markdown(review_progress(""))
     with gr.Row():
-        desc = gr.Checkbox(value=True, label="Show unvalidated descriptions next to concept IDs")
+        desc = gr.Checkbox(value=not REVIEW, label="Show unvalidated descriptions next to concept IDs")
         hide = gr.Checkbox(value=False, label=f"Leave out concepts active on more than {COMMON:.0%} of this slide's tiles")
         scale = gr.Radio(list(SCALE_MODES), value=list(SCALE_MODES)[0 if D.ref else 1],
                          label="Colour scale: activation ÷ its 99th percentile where active, on")
@@ -328,9 +398,9 @@ with gr.Blocks(title="SAE concept demo") as app:
         with gr.Column():
             pick = gr.Dropdown(label="Show a concept (the tile's active concepts, strongest first)", choices=[])
             named = gr.Dropdown(label="Or jump to a described concept (goes to the tile where it is most active)",
-                                choices=NAMED_CHOICES, value=None, visible=bool(NAMED_CHOICES))
+                                choices=NAMED_CHOICES, value=None, visible=bool(NAMED_CHOICES) and not REVIEW)
             with gr.Accordion(f"Described concepts ({len(D.named())}) and where the descriptions come from",
-                              open=False, visible=bool(D.named())):
+                              open=False, visible=bool(D.named()) and not REVIEW):
                 gr.Markdown(NAMED_TABLE)
     info = gr.Markdown()
     gallery = gr.Gallery(label="Tiles of this slide where the concept is most active (caption: activation)",
@@ -341,6 +411,25 @@ with gr.Blocks(title="SAE concept demo") as app:
                         interactive=False, height=480)
         heat = gr.Image(label="Whole slide", type="pil", interactive=False, height=480)
     bar = gr.Image(type="pil", interactive=False, height=90, show_label=False)
+
+    with gr.Accordion("Rate this concept (expert review)", open=REVIEW):
+        form_head = gr.Markdown()
+        with gr.Row():
+            r_coherent = gr.Radio(rv.COHERENT, label="1. Do the strongest tiles share one coherent feature?")
+            r_category = gr.Radio(rv.CATEGORY, label="3. Category (best fit)")
+        r_shows = gr.Textbox(label="2. What does it show? (your term; leave empty if you cannot name it)")
+        with gr.Row():
+            r_useful = gr.CheckboxGroup(rv.USEFUL, label="4. Useful for (tick all that apply)")
+            r_map = gr.Radio(rv.FOLLOWS, label="5. Does the whole-slide map follow that feature?")
+            r_emb = gr.Radio(rv.EMB2IMG, value=None if PRIVATE else "Not shown",
+                             label="6. Generated images: does raising the concept add the feature?")
+        with gr.Row():
+            r_conf = gr.Slider(1, 5, value=3, step=1, label="Confidence (1 = guess, 5 = certain)")
+            r_comment = gr.Textbox(label="Comments (optional)", lines=2, scale=2)
+        save_btn = gr.Button("Save rating", variant="primary")
+        save_md = gr.Markdown()
+        reveal = gr.Markdown()
+        ratings_file = gr.File(label="Your ratings (CSV): download and send back", visible=False)
 
     with gr.Accordion("Inside the tile: our additions, not the SAE's output", open=True,
                       visible=ca is not None or D.fine is not None):
@@ -412,7 +501,36 @@ with gr.Blocks(title="SAE concept demo") as app:
         return show_tile(D.best_tile(c), *o, focus=c)
 
     named.input(on_named, inputs=[named, *opts], outputs=outs)
+
+    form = [form_head, r_coherent, r_shows, r_category, r_useful, r_map, r_emb, r_conf, r_comment, reveal]
+
+    def go_review(c, reviewer_, *o):
+        tile_out = show_tile(D.best_tile(c), *o, focus=c)
+        return (*tile_out, *form_values(tile_out[4]["value"], reviewer_), gr.update(value=str(c)), "")
+
+    def on_review_pick(value, reviewer_, *o):
+        if not value:
+            return (gr.update(),) * (len(outs) + len(form) + 2)
+        return go_review(int(value), reviewer_, *o)
+
+    def step(delta):
+        def f(value, reviewer_, *o):
+            k = RS.concepts.index(int(value)) if value and int(value) in RS.concepts else -delta
+            return go_review(RS.concepts[(k + delta) % len(RS.concepts)], reviewer_, *o)
+        return f
+
+    review_outs = [*outs, *form, review_pick, save_md]
+    review_pick.input(on_review_pick, inputs=[review_pick, reviewer, *opts], outputs=review_outs)
+    prev_btn.click(step(-1), inputs=[review_pick, reviewer, *opts], outputs=review_outs)
+    next_btn.click(step(1), inputs=[review_pick, reviewer, *opts], outputs=review_outs)
+    pick.change(form_values, inputs=[pick, reviewer], outputs=form)
+    reviewer.blur(lambda r, ch: (gr.update(choices=review_choices(r)), review_progress(r), *form_values(ch, r)),
+                  inputs=[reviewer, pick], outputs=[review_pick, progress, *form])
+    save_btn.click(save_rating, inputs=[reviewer, pick, r_coherent, r_shows, r_category, r_useful, r_map, r_emb,
+                                        r_conf, r_comment, desc],
+                   outputs=[save_md, ratings_file, reveal, review_pick, progress])
     test_btn.click(run_masking_test, inputs=[pick, state, stain_method], outputs=test_md)
 
 if __name__ == "__main__":
-    app.launch(server_name="127.0.0.1", server_port=int(os.environ.get("GRADIO_SERVER_PORT", 7860)))
+    app.launch(server_name="127.0.0.1", server_port=int(os.environ.get("GRADIO_SERVER_PORT", 7860)),
+               allowed_paths=[str(RS.dir)])       # lets the reviewer download their ratings CSV

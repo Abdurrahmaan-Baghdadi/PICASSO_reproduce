@@ -12,6 +12,8 @@ each concept looks like, and where it fires on the slide. Two front ends share o
 | `embed_shifted.py` | Optional, GPU: re-embeds the slide on shifted tile grids for finer maps (4 x 4 cells per tile) |
 | `concept_attribution.py` | Optional, torch: gradient attribution of a concept inside one tile (16 x 16 patches, signed), and its masking test |
 | `concept_reference.py` | One-off, NumPy: each concept's 99th-percentile activation on held-out test tiles, the fixed colour scale |
+| `review.py` | Expert review: the reviewer guidelines, the rating form's options and where ratings are saved (section 7) |
+| `make_review_list.py` | One-off: chooses the concepts to rate and writes `review_list.json` (section 7) |
 | `FIDELITY.md` | How each element of the demo relates to the PICASSO paper and what is ours |
 
 The demo needs **no GPU and no torch**: `prepare.py` (run once, in the `picasso` env) exports the SAE
@@ -38,6 +40,8 @@ given as `DEMO_DATA=/path/to/demo_data` or as the app's argument:
 | `shifted_codes.npz`, `shifted_emb.npy`, `shifted_info.json` | no: sub-tile maps | `embed_shifted.py` (section 4) |
 | `descriptions.json` | no: concept descriptions and the concept to open on | written by hand (below) |
 | `steer/raise_<c>.jpg`, `steer/remove_<c>.jpg`, `steer/summary.json` | no: Emb2Img panel, with `DEMO_PRIVATE=1` | `scripts/concept_steer.py` (section 6) |
+| `review_list.json` | no: the concepts an expert rates | `make_review_list.py` (section 7) |
+| `reviews/<name>.csv` | written by the app: expert ratings | the review panel (section 7) |
 
 `descriptions.json` (applies only to the SAE named in `sae`; `source` is a key of `sources`):
 
@@ -157,6 +161,37 @@ data use agreement before showing them), even for a public slide.
 ```bash
 CONCEPTS=<id>,<id> bash slurm/submit.sh concept-steer <slide file> <features.h5>   # on TACC
 DEMO_PRIVATE=1 DEMO_DATA=/path/to/demo_data demo/.venv/bin/python demo/app.py
+```
+
+## 7. Expert review of concepts
+
+For a pathologist to judge whether concepts are coherent and useful. `DEMO_REVIEW=1` opens the
+review panel: guidelines (`review.py`, `GUIDELINES`), a name box, the list of concepts to rate with
+Previous / Next, and a rating form under the maps. Our descriptions are hidden (the described-concept
+list and table too) and shown only after a rating is saved, so they cannot anchor it. The questions:
+one coherent feature (yes / partly / no), what it shows (free text), category, useful for (several),
+whether the slide map follows the feature, whether raising the concept in Emb2Img adds it (private
+mode only), confidence 1–5, and a comment.
+
+Ratings are appended to `<DEMO_REVIEW_DIR>/<name>.csv` (default `<data folder>/reviews/`), one row per
+save; the latest row per concept counts, and coming back with the same name restores the answers.
+The page offers the CSV for download.
+
+The concepts to rate come from `review_list.json` in the data folder:
+
+```bash
+demo/.venv/bin/python demo/make_review_list.py --data <demo data folder> \
+    --concepts-csv "$OUTPUT_ROOT/concepts/<table>/concepts.csv"      # optional: the concept job's list
+```
+
+It keeps concepts active on at least 8 tiles of the slide (a reviewer needs examples), taking concepts
+named with `--include`, then described ones, then the concept job's list, then other concepts of the
+slide spread over its frequency range (`--n`, default 24), and shuffles them. Each entry records why it
+was chosen; the panel does not show that. Without the file, the reviewer rates whatever concept is
+selected.
+
+```bash
+DEMO_REVIEW=1 DEMO_DATA=/path/to/demo_data demo/.venv/bin/python demo/app.py
 ```
 
 ## Notes

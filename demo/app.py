@@ -37,7 +37,7 @@ CACHE = pathlib.Path(_data).expanduser()
 if not (CACHE / "meta.json").exists():
     sys.exit(f"{CACHE} has no meta.json: point DEMO_DATA at a folder written by demo/prepare.py")
 D = ConceptDemo(CACHE)
-COMMON = 0.5             # optional filter: concepts active on more than half of the slide's tiles
+MAX_SHARE = 100          # filter slider: leave out concepts active on more than this % of the slide's tiles (100 = off)
 ZOOM_R, ZOOM_PX = 7, 48  # close-up: 15 x 15 tiles around the selection (about 1.9 mm), 48 px per tile
 UM_PER_TILE = 128        # 256 px at 0.5 um/px
 FRAC = D.fine["frac"] if D.fine else 4
@@ -146,8 +146,23 @@ def choice_label(c, i, desc):
     return f"{D.label(c, desc)}  ·  activation {D.activation(c)[i]:.2f}"
 
 
-def ordered_concepts(i, hide):
-    return D.top_concepts(i, D.k, max_freq=COMMON if hide else None) or D.top_concepts(i, D.k)
+def ordered_concepts(i, max_share):
+    """The tile's active concepts, strongest first, without those active on more than max_share % of the
+    slide's tiles (100 = keep all). If the filter would leave none, all are kept (see filter_note)."""
+    if max_share >= 100:
+        return D.top_concepts(i, D.k)
+    return D.top_concepts(i, D.k, max_freq=max_share / 100) or D.top_concepts(i, D.k)
+
+
+def filter_note(i, max_share):
+    if max_share >= 100:
+        return ""
+    kept = len(D.top_concepts(i, D.k, max_freq=max_share / 100))
+    if kept == 0:
+        return (f" **Filter:** every one of its {D.k} concepts is active on more than {max_share:.0f}% of the slide's "
+                "tiles, so all are shown.")
+    return (f" **Filter:** {D.k - kept} of its {D.k} concepts are left out (active on more than {max_share:.0f}% of the "
+            f"slide's tiles); {kept} shown.")
 
 
 def tile_table(i, hide, desc, mode):
@@ -294,7 +309,7 @@ def show_tile(i, hide, desc, scale_label, stain_label, signed, fine_label, value
     x, y = D.coords[i]
     caption = (f"Tile {i:,} at level-0 ({x:,}, {y:,}), {UM_PER_TILE} µm square. Its {D.k} active concepts rebuild "
                f"its embedding with cosine similarity **{D.rebuild_cosine(i):.3f}**. Its lowest active encoder "
-               f"score (rank {D.k}), the cut-off for 'active': {D.kth_value(i):.2f}.")
+               f"score (rank {D.k}), the cut-off for 'active': {D.kth_value(i):.2f}." + filter_note(i, hide))
     view = concept_view(value, i, desc, scale_label, stain_label, signed, fine_label, values_label, zoom_fine)
     return (D.slide_marked(i), D.tile_image(i, 320), caption, tile_table(i, hide, desc, SCALE_MODES[scale_label]),
             gr.update(choices=choices, value=value), *view, i)
@@ -383,7 +398,8 @@ with gr.Blocks(title="SAE concept demo") as app:
         progress = gr.Markdown(review_progress(""))
     with gr.Row():
         desc = gr.Checkbox(value=not REVIEW, label="Show unvalidated descriptions next to concept IDs")
-        hide = gr.Checkbox(value=False, label=f"Leave out concepts active on more than {COMMON:.0%} of this slide's tiles")
+        hide = gr.Slider(1, 100, value=MAX_SHARE, step=1,
+                         label="Leave out concepts active on more than this % of the slide's tiles (100 = keep all)")
         scale = gr.Radio(list(SCALE_MODES), value=list(SCALE_MODES)[0 if D.ref else 1],
                          label="Colour scale: activation ÷ its 99th percentile where active, on")
     with gr.Row():
@@ -490,8 +506,9 @@ with gr.Blocks(title="SAE concept demo") as app:
     app.load(lambda *o: show_tile(START, *o, focus=START_FOCUS), inputs=opts, outputs=outs)
     slide.select(on_click, inputs=[state, *opts], outputs=outs)
     zoom.select(on_zoom_click, inputs=[state, *opts], outputs=outs)
-    for o in (hide, desc):
-        o.change(show_tile, inputs=[state, *opts], outputs=outs)
+    desc.change(show_tile, inputs=[state, *opts], outputs=outs)
+    # dragging or typing a value; while one update runs, only the latest value is queued
+    hide.change(show_tile, inputs=[state, *opts], outputs=outs, trigger_mode="always_last")
     for o in (pick, scale, stain_method, signed, fine_method, fine_values, zoom_fine):
         o.change(concept_view, inputs=view_in, outputs=view_outs)
     def on_named(choice, *o):

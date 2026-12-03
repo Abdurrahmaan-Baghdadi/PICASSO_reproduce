@@ -196,9 +196,11 @@ DEMO_REVIEW=1 DEMO_DATA=/path/to/demo_data demo/.venv/bin/python demo/app.py
 
 ## Notes
 
-- **Leave out concepts active on more than 50% of this slide's tiles** (web app checkbox, off by
-  default; `max_freq=0.5` in the notebook): a few concepts fire on most tiles of a slide and top almost
-  every click. The default shows the SAE's full ranking.
+- **Leave out concepts active on more than X% of this slide's tiles** (web app slider, 1–100; 100, the
+  default, keeps all; `max_freq=X/100` in the notebook): a few concepts fire on most tiles of a slide
+  and top almost every click. Lower values keep only rarer, more specific concepts in the tile's table
+  and dropdown; the tile caption says how many were left out. If none would remain, all are shown.
+  The maps and activations are unchanged: the filter only hides rows.
 - Concept descriptions come only from the data folder's `descriptions.json`. They are visual
   impressions from each concept's top-activating tiles, not checked against any annotation or by a
   pathologist. The web app shows every concept by ID first; a description, where one exists, follows

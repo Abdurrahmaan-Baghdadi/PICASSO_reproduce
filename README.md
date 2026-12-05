@@ -78,6 +78,7 @@ writes the tile next to one generated tile per strength.
 | `scripts/concept_steer.py` | Raise and remove concepts (PICASSO's two tests), on a slide or the test pairs, with numbers |
 | `scripts/find_concepts.py` | Concepts that track a pixel measure, with example tiles |
 | `scripts/sae_recon_gen.py` | Gate G7: Emb2Img from SAE reconstructions vs original class tokens (`submit.sh sae-recon-gen`) |
+| `scripts/make_dbta_manifest.py`, `scripts/slide_concepts.py`, `scripts/concept_labels.py` | Tumour vs control (and per-diagnosis) concepts on the Digital Brain Tumour Atlas: manifest, per-slide concept summaries, statistics (`submit.sh dbta`; [docs/dbta_tumour_vs_control.md](docs/dbta_tumour_vs_control.md)) |
 | `scripts/cfg_sweep.sh` | Closed-loop score across guidance scales |
 
 ## Resources

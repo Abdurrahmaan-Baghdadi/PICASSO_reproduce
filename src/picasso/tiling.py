@@ -20,6 +20,7 @@ import multiprocessing as mp
 import json
 import logging
 import pathlib
+import zlib
 
 import numpy as np
 import polars as pl
@@ -49,6 +50,9 @@ class TilingConfig:
     min_component_tiles: float = 4.0   # drop tissue blobs smaller than this many tiles
     min_tissue_frac: float = 0.5
     workers: int = 16
+    require_ok: bool = True    # only slides with a "<file>.ok" download marker (GDC downloads); false: any existing file
+    max_tiles_per_slide: int | None = None   # keep a seeded random subset of at most this many tiles
+    tile_seed: int = 0         # seed of that subset (combined with the slide id, so reruns give the same tiles)
 
 
 def slide_mpp(slide) -> float:
@@ -120,7 +124,7 @@ def tile_grid(mask: np.ndarray, ds: float, dims: tuple[int, int], tile_l0: int, 
 def process_slide(path: pathlib.Path, project: str, cfg: TilingConfig) -> dict:
     import openslide
 
-    slide_id = path.name.removesuffix(".svs")
+    slide_id = path.stem       # file name without its extension (.svs, .ndpi, ...)
     out = cfg.output_dir / slide_id
     if (out / "tiles.parquet").exists():
         return json.loads((out / "slide.json").read_text())
@@ -129,6 +133,12 @@ def process_slide(path: pathlib.Path, project: str, cfg: TilingConfig) -> dict:
     tile_l0 = int(round(cfg.tile_px * cfg.target_mpp / mpp))
     mask, ds, sat_used = tissue_mask(slide, cfg, tile_l0)
     tiles = tile_grid(mask, ds, slide.dimensions, tile_l0, cfg.min_tissue_frac)
+    n_all = len(tiles["x"])
+    if cfg.max_tiles_per_slide and n_all > cfg.max_tiles_per_slide:
+        rng = np.random.default_rng([cfg.tile_seed, zlib.crc32(slide_id.encode())])
+        keep = rng.choice(n_all, cfg.max_tiles_per_slide, replace=False)
+        keep = keep[np.lexsort((tiles["x"][keep], tiles["y"][keep]))]      # back in row order
+        tiles = {k: v[keep] for k, v in tiles.items()}
     out.mkdir(parents=True, exist_ok=True)
     n_tiles = len(tiles["x"])
     table = pa.table({"slide_id": pa.array([slide_id] * n_tiles, pa.string()), **{k: pa.array(v) for k, v in tiles.items()}})
@@ -153,6 +163,7 @@ def process_slide(path: pathlib.Path, project: str, cfg: TilingConfig) -> dict:
         "mask_downsample": ds,
         "sat_thresh_used": sat_used,
         "n_tiles": n_tiles,
+        "n_tiles_grid": n_all,
         "tissue_area_mm2": float(mask.sum() * (mpp * ds / 1000) ** 2),
     }
     slide.close()
@@ -161,14 +172,15 @@ def process_slide(path: pathlib.Path, project: str, cfg: TilingConfig) -> dict:
 
 
 def ready_slides(cfg: TilingConfig) -> list[tuple[pathlib.Path, str]]:
-    """Slides from the manifest that are fully downloaded (``.ok`` marker present)."""
+    """Slides from the manifest that are fully downloaded (``.ok`` marker present), or that exist when
+    ``require_ok`` is false (slides copied in by other means, e.g. DBTA)."""
     man = pl.read_csv(cfg.manifest)
     if cfg.projects:
         man = man.filter(pl.col("project").is_in(list(cfg.projects)))
     found = []
     for proj, name in zip(man["project"], man["file_name"]):
         p = cfg.slides_dir / proj / name
-        if pathlib.Path(str(p) + ".ok").exists():
+        if pathlib.Path(str(p) + ".ok").exists() or (not cfg.require_ok and p.exists()):
             found.append((p, proj))
     return found
 
@@ -187,7 +199,7 @@ def run(cfg: TilingConfig) -> pathlib.Path:
                 logger.info("%s %s mpp=%.3f tiles=%d", info["project"], info["slide_id"], info["mpp"], info["n_tiles"])
             except Exception as exc:  # keep going; record failures
                 logger.error("FAILED %s: %r", futs[fut].name, exc)
-                infos.append({"slide_id": futs[fut].name.removesuffix(".svs"), "error": repr(exc)})
+                infos.append({"slide_id": futs[fut].stem, "error": repr(exc)})
     pl.DataFrame(infos).write_parquet(cfg.output_dir / "slides_summary.parquet")
     ok = [i for i in infos if "n_tiles" in i]
     if ok:

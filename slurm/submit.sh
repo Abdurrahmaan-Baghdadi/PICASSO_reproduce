@@ -168,6 +168,28 @@ EOF
     echo "sae-recon-gen job $J" \
       "-> ${OUT:-$OUTPUT_ROOT/sae_recon_gen/$(basename "$(dirname "$S")")_PRIVATE}" ;;
 
+  dbta-tile|dbta-embed|dbta-concepts|dbta-labels|dbta)
+    # DBTA tumour vs control (docs/dbta_tumour_vs_control.md). Needs the manifest from
+    # scripts/make_dbta_manifest.py at ${DBTA_MANIFEST:-$OUTPUT_ROOT/dbta/manifest.csv}; dbta-tile needs DBTA_DIR.
+    # "dbta" submits all four stages, each waiting for the one before. SHARDS: embedding array size (4).
+    need ALLOCATION OUTPUT_ROOT
+    MANI=${DBTA_MANIFEST:-${DBTA_OUT:-$OUTPUT_ROOT/dbta}/manifest.csv}
+    [ -f "$MANI" ] || { echo "no manifest $MANI: run scripts/make_dbta_manifest.py first" >&2; exit 1; }
+    case $what in dbta|dbta-tile) need DBTA_DIR ;; esac
+    SHARDS=${SHARDS:-4}
+    dep=${DEPEND:-}
+    for st in tile embed concepts labels; do
+      [ "$what" = dbta ] || [ "$what" = "dbta-$st" ] || continue
+      case $st in
+        tile)     J=$(job -p "$CPU_PART" -t 12:00:00 $(after "$dep") "$@" slurm/dbta.sbatch tile) ;;
+        embed)    J=$(job -p "$GPU_PART" -t 08:00:00 --array=0-$((SHARDS - 1)) $(after "$dep") "$@" slurm/dbta.sbatch embed) ;;
+        concepts) J=$(job -p "$GPU_PART" -t 02:00:00 $(after "$dep") "$@" slurm/dbta.sbatch concepts) ;;
+        labels)   J=$(job -p "$CPU_PART" -t 04:00:00 $(after "$dep") "$@" slurm/dbta.sbatch labels) ;;
+      esac
+      echo "dbta-$st job $J -> ${DBTA_OUT:-$OUTPUT_ROOT/dbta}"
+      dep=$J
+    done ;;
+
   emb2img-download)
     # Login node, once: the diffusion, VAE and Virchow2 weights into $HF_HOME (jobs run offline).
     # Virchow2 is gated: accept its terms on huggingface.co/paige-ai/Virchow2, then `hf auth login`.
@@ -213,5 +235,5 @@ EOF
     J=$(submit_emb2img train "${DEPEND:-}" -p "$GPU_PART" -t 24:00:00 "$@")
     echo "emb2img train job $J" ;;
 
-  *) echo "usage: slurm/submit.sh setup | test | all | data | sae <table.tsv> | compare <table.tsv> | concepts <table.tsv> | concept-pixels <table.tsv> | demo-shifted <slide> <features.h5> | concept-steer <slide> <features.h5>|test-pool|pairs | sae-recon-gen | emb2img-download | emb2img-test | emb2img | emb2img-train" >&2; exit 1 ;;
+  *) echo "usage: slurm/submit.sh setup | test | all | data | sae <table.tsv> | compare <table.tsv> | concepts <table.tsv> | concept-pixels <table.tsv> | demo-shifted <slide> <features.h5> | concept-steer <slide> <features.h5>|test-pool|pairs | sae-recon-gen | dbta[-tile|-embed|-concepts|-labels] | emb2img-download | emb2img-test | emb2img | emb2img-train" >&2; exit 1 ;;
 esac

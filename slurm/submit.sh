@@ -10,6 +10,8 @@
 # remove concepts with Emb2Img, after emb2img) | sae-recon-gen (Emb2Img from the SAE reconstruction vs the
 # original class token: gate G7, after emb2img). Extra arguments go to sbatch;
 # DEPEND=<job id> starts a single stage after that job succeeds.
+# BraTS-Path (docs/brats_path_plan.md): brats-download and brats-models (login node), brats-pilot,
+# brats-parity, brats (inventory -> embed -> provenance -> split -> concepts -> align) or brats-<stage>.
 # Emb2Img (Virchow2 only, after data): emb2img-download (login node, once), emb2img-test, emb2img
 # (pairs -> merge -> train + eval), emb2img-train (resume or retrain on existing pairs).
 set -euo pipefail; cd "$(dirname "$0")/.."
@@ -187,6 +189,61 @@ EOF
         labels)   J=$(job -p "$CPU_PART" -t 04:00:00 $(after "$dep") "$@" slurm/dbta.sbatch labels) ;;
       esac
       echo "dbta-$st job $J -> ${DBTA_OUT:-$OUTPUT_ROOT/dbta}"
+      dep=$J
+    done ;;
+
+  brats-download)
+    # Login node: stage 0 of docs/brats_path_plan.md. Needs Synapse access and a token in ~/.synapseConfig
+    # (see scripts/brats_download.py). BRATS_ENTITY: Synapse id (e.g. syn64377310); DOWNLOAD_ARGS e.g.
+    # "--list" first, then "--include '*Path*' --unzip". Long pulls: run inside tmux or screen.
+    need BRATS_ENTITY
+    set +u; source "$CONDA_SH"; conda activate "$CONDA_ENV"; set -u
+    python scripts/brats_download.py --entity "$BRATS_ENTITY" --out "${BRATS_RAW:-$WORK/brats_path/raw}" ${DOWNLOAD_ARGS:-} ;;
+
+  brats-models)
+    # Login node, once: encoder weights for brats-embed into $HF_HOME (accept each model's terms on
+    # huggingface.co with the account of `hf auth login` first; UNI2-h and CONCH are gated).
+    set +u; source "$CONDA_SH"; conda activate "$CONDA_ENV"; set -u
+    for m in paige-ai/Virchow2 MahmoodLab/UNI2-h ${BRATS_EXTRA_MODELS:-}; do
+      python -c "from huggingface_hub import snapshot_download as s; s('$m'); print('ok $m')" || echo "could not get $m" >&2
+    done ;;
+
+  brats-pilot)
+    # Magnification pilot: SAMPLE (2,000) patches embedded with Virchow2 at 0.5 and 0.25 um/px, provenance
+    # for each; compare assigned_share in $BRATS_OUT/provenance_pilot_um*/summary.json, then set UM_PER_PX.
+    need ALLOCATION OUTPUT_ROOT DATA_ROOT
+    for um in 0.5 0.25; do
+      J=$(SAMPLE=${SAMPLE:-2000} ENCODER=virchow2 UM_PER_PX=$um EMB_TAG=pilot_virchow2_um$um \
+          job -p "$GPU_PART" -t 01:00:00 $(after "${DEPEND:-}") "$@" slurm/brats.sbatch embed)
+      P=$(V2_TAG=pilot_virchow2_um$um PROV_TAG=pilot_um$um \
+          job -p "$GPU_PART" -t 01:00:00 $(after "$J") "$@" slurm/brats.sbatch provenance)
+      echo "pilot ${um} um/px: embed $J -> provenance $P"
+    done ;;
+
+  brats-inventory|brats-embed|brats-parity|brats-provenance|brats-split|brats-concepts|brats-align|brats)
+    # BraTS-Path stages 1-6 (docs/brats_path_plan.md). "brats" chains inventory -> Virchow2 embed ->
+    # provenance -> split -> concepts -> align. For UNI2: ENCODER=uni2 bash slurm/submit.sh brats-embed, then
+    # brats-concepts and brats-align with ENCODER=uni2 (provenance and split are shared). SHARDS: embed array (4).
+    need ALLOCATION OUTPUT_ROOT
+    case $what in brats|brats-parity|brats-provenance) need DATA_ROOT ;; esac
+    SHARDS=${SHARDS:-4}
+    dep=${DEPEND:-}
+    for st in inventory embed parity provenance split concepts align; do
+      if [ "$what" = brats ]; then
+        if [ "$st" = parity ]; then continue; fi
+      elif [ "$what" != "brats-$st" ]; then
+        continue
+      fi
+      case $st in
+        inventory)  J=$(job -p "$CPU_PART" -t 04:00:00 $(after "$dep") "$@" slurm/brats.sbatch inventory) ;;
+        embed)      J=$(job -p "$GPU_PART" -t 06:00:00 --array=0-$((SHARDS - 1)) $(after "$dep") "$@" slurm/brats.sbatch embed) ;;
+        parity)     J=$(job -p "$GPU_PART" -t 01:00:00 $(after "$dep") "$@" slurm/brats.sbatch parity) ;;
+        provenance) J=$(job -p "$GPU_PART" -t 04:00:00 $(after "$dep") "$@" slurm/brats.sbatch provenance) ;;
+        split)      J=$(job -p "$CPU_PART" -t 00:30:00 $(after "$dep") "$@" slurm/brats.sbatch split) ;;
+        concepts)   J=$(job -p "$GPU_PART" -t 02:00:00 $(after "$dep") "$@" slurm/brats.sbatch concepts) ;;
+        align)      J=$(job -p "$CPU_PART" -t 08:00:00 $(after "$dep") "$@" slurm/brats.sbatch align) ;;
+      esac
+      echo "brats-$st job $J -> ${BRATS_OUT:-$OUTPUT_ROOT/brats}"
       dep=$J
     done ;;
 

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import os
 import pathlib
 import re
 
@@ -41,6 +43,34 @@ def patient_of(slide):
         return None
     m = TCGA_PATIENT.match(str(slide))
     return m.group(0).upper() if m else str(slide)
+
+
+# BraTS 2026 (Task 5) codes labels as 0-9 in .cls files. The order below is ASSUMED (the paper's class
+# order, then background) until the release notes confirm it; brats_inventory.py --class-order overrides it.
+DEFAULT_CODE_ORDER = (*CLASSES, "BG")
+
+
+def stem_of(name: str) -> str:
+    """File or WebDataset key name without folders and image/label extensions ('a/b/x.jpg' -> 'x')."""
+    base = os.path.basename(str(name).strip())
+    while True:
+        root, ext = os.path.splitext(base)
+        if ext.lower() in (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".cls", ".txt", ".json") and root:
+            base = root
+        else:
+            return base
+
+
+def open_patch(raw, path: str, offset=None, size=None):
+    """PIL image of one patch: a file under raw, or (offset, size) bytes inside an uncompressed tar shard."""
+    from PIL import Image
+    full = os.path.join(str(raw), path)
+    if offset is None or offset < 0:
+        return Image.open(full)
+    with open(full, "rb") as f:
+        f.seek(int(offset))
+        data = f.read(int(size))
+    return Image.open(io.BytesIO(data))
 
 
 def norm_label(s) -> str | None:

@@ -11,6 +11,8 @@ Encoders (fields written):
   uni2      cls [1536] (MahmoodLab/UNI2-h, timm, as on its model card)
   conch     cls [512] image embedding before the contrastive projection, proj [512] projected and
             normalised (for zero-shot text scores, stage 7); needs the `conch` package and access
+Patches are read as files or, for the 2026 tar shards, by byte offset inside the shard (stage 1
+records tar_offset / tar_size), so nothing is unpacked.
 Shards: one process per GPU / array task (--shard, --num-shards; default from SLURM_ARRAY_*).
 Each writes <field>_shard<i>of<n>.npy (fp16) and rows_shard<i>of<n>.npy (row numbers of
 patches.parquet) and done_shard<i>of<n>; brats_common.load_embeddings stitches them.
@@ -33,7 +35,7 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from brats_common import ENCODER_DIM, fake_embed, shard_tag
+from brats_common import ENCODER_DIM, fake_embed, open_patch, shard_tag
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("--encoder", required=True, choices=sorted(ENCODER_DIM))
@@ -123,14 +125,16 @@ def to_tile(img: Image.Image, crop_px: int) -> Image.Image | None:
 
 
 class Patches(Dataset):
-    def __init__(self, paths, enc: Encoder, crop_px: int):
-        self.paths, self.enc, self.crop_px = paths, enc, crop_px
+    """Patches as files under --raw or as (offset, size) byte ranges inside uncompressed tar shards."""
+
+    def __init__(self, paths, offsets, sizes, enc: Encoder, crop_px: int):
+        self.paths, self.offsets, self.sizes, self.enc, self.crop_px = paths, offsets, sizes, enc, crop_px
 
     def __len__(self):
         return len(self.paths)
 
     def __getitem__(self, i):
-        with Image.open(self.paths[i]) as im:
+        with open_patch(a.raw, self.paths[i], self.offsets[i], self.sizes[i]) as im:
             tile = to_tile(im, self.crop_px)
         ok = tile is not None
         if not ok:
@@ -212,8 +216,9 @@ for old in a.out.glob("done_shard*"):
         sys.exit(f"{old} is from a run with another shard count: use a new --out")
 
 crop_px = int(round(a.field_um / a.um_per_px))
-paths = [str(a.raw / r) for r in df["path"]]
-ds = Patches(paths, enc, crop_px)
+tar_cols = "tar_offset" in df.columns
+ds = Patches(df["path"].to_list(), df["tar_offset"].to_list() if tar_cols else [-1] * df.height,
+             df["tar_size"].to_list() if tar_cols else [-1] * df.height, enc, crop_px)
 dl = DataLoader(ds, batch_size=a.batch, num_workers=a.workers, pin_memory=a.device.startswith("cuda"))
 out: dict[str, np.ndarray] = {}
 ok_all = np.zeros(len(ds), bool)

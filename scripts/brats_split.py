@@ -1,9 +1,12 @@
 """Stage 4 (docs/brats_path_plan.md): split labelled BraTS-Path patches by patient.
 
-Each patch's slide is the provenance slide of assigned patches (stage 3), else the TCGA barcode in the
-file name (slide_hint), else none. Units are patients (the first 12 characters of the TCGA barcode, so
-every slide of a patient lands in the same split), or slides with --unit slide. Patches without a unit are left out of every split unless
---unassigned select, because putting them in the report split could leak a slide or patient across splits.
+IDs (--ids auto = organiser if any labelled patch has an organiser patient ID, else tcga):
+  organiser  the patient and slide IDs of the release's table (BraTS 2026: patient 0-125, slide 0-254),
+             written as org-patient-<id> / org-slide-<id>;
+  tcga       the provenance slide of assigned patches (stage 3), else the TCGA barcode in the file name
+             (slide_hint); the patient is the first 12 characters of the barcode.
+Units are patients (every slide of a patient lands in the same split), or slides with --unit slide.
+Patches without a unit are left out of every split unless --unassigned select, because putting them in the report split could leak a slide or patient across splits.
 
 Units are dealt greedily (largest first, ties in a seeded random order) to the split whose class counts
 are furthest below its target share, so every class is spread over the splits in proportion:
@@ -34,6 +37,7 @@ p.add_argument("--out", required=True, type=pathlib.Path)
 p.add_argument("--fractions", default="select=0.5,report=0.5")
 p.add_argument("--unassigned", default="none", choices=["none", "select"])
 p.add_argument("--seed", type=int, default=0)
+p.add_argument("--ids", default="auto", choices=["auto", "organiser", "tcga"])
 p.add_argument("--unit", default="patient", choices=["patient", "slide"],
                help="what is kept together in one split and resampled by the bootstrap (default patient)")
 a = p.parse_args()
@@ -43,13 +47,24 @@ if "report" not in frac or "select" not in frac or abs(sum(frac.values()) - 1) >
     sys.exit("--fractions needs select and report (and optionally guide), summing to 1")
 
 df = pl.read_parquet(a.patches).with_row_index("row").filter(pl.col("labelled"))
-unit = df["slide_hint"].to_list()
-if a.provenance:
-    prov = pl.read_parquet(a.provenance).filter(pl.col("assigned")).select("row", "slide_id")
-    m = dict(zip(prov["row"].to_list(), prov["slide_id"].to_list()))
-    unit = [m.get(r, h) for r, h in zip(df["row"].to_list(), unit)]
-slide = unit
-unit = [patient_of(s) for s in slide] if a.unit == "patient" else slide
+has_org = "patient" in df.columns and df["patient"].is_not_null().any()
+ids = a.ids if a.ids != "auto" else ("organiser" if has_org else "tcga")
+if ids == "organiser":
+    if not has_org:
+        sys.exit("--ids organiser: patches.parquet has no organiser patient IDs")
+    pat = [None if v is None else f"org-patient-{v}" for v in df["patient"].to_list()]
+    slide = [None if v is None else f"org-slide-{v}" for v in df["slide"].to_list()] if "slide" in df.columns else pat
+    if a.unit == "slide" and all(v is None for v in slide):
+        sys.exit("--unit slide: the organiser table has no slide IDs")
+    unit = pat if a.unit == "patient" else slide
+else:
+    slide = df["slide_hint"].to_list()
+    if a.provenance:
+        prov = pl.read_parquet(a.provenance).filter(pl.col("assigned")).select("row", "slide_id")
+        m = dict(zip(prov["row"].to_list(), prov["slide_id"].to_list()))
+        slide = [m.get(r, h) for r, h in zip(df["row"].to_list(), slide)]
+    unit = [patient_of(s) for s in slide] if a.unit == "patient" else slide
+print(f"ids: {ids}, unit: {a.unit}", flush=True)
 df = df.with_columns(slide=pl.Series(slide, dtype=pl.Utf8), unit=pl.Series(unit, dtype=pl.Utf8))
 Y = np.concatenate([label_matrix(df), df["background"].to_numpy()[:, None]], 1).astype(np.int64)
 cols = [*CLASSES, "BG"]
@@ -83,7 +98,7 @@ ut = pl.DataFrame({"unit": units, "split": assign.astype(str), "slides": [n_slid
                    **{c: U[:, j] for j, c in enumerate(cols)}}).sort("split", "unit")
 ut.write_csv(a.out / "split_units.csv")
 digest = sha256_file(a.out / "split_units.csv")
-summary = {"fractions": frac, "seed": a.seed, "unit": a.unit, "slides": int(df["slide"].drop_nulls().n_unique()), "labelled_patches": df.height,
+summary = {"fractions": frac, "seed": a.seed, "ids": ids, "unit": a.unit, "slides": int(df["slide"].drop_nulls().n_unique()), "labelled_patches": df.height,
            "without_unit": int((~has).sum()), "unassigned_policy": a.unassigned, "units": len(units),
            "split_units_sha256": digest, "per_split": {}}
 for n in names:

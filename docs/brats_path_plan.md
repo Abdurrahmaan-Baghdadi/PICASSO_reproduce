@@ -54,17 +54,29 @@ Checked on the BraTS-Lighthouse 2025 Synapse task page and in arXiv 2405.10871:
   none of them.
 - **The source slides are TCGA-GBM and TCGA-LGG, reclassified to WHO 2021 IDH-wildtype glioblastoma.**
   These are the cohorts our SAEs trained on.
-- **Not documented (checked once the data is downloaded):** slide identifiers and patch coordinates,
-  magnification, and whether a patch can carry more than one label. The 2024 paper describes
-  512 × 512 px patches whose label refers to the central 128 × 128 px.
+- **2026 release (BraTS 2026 Task 5, Synapse syn74274097; checked on its Data page 2026-12-15).** This
+  is the one to request: the 2025 Data Access page now says the post-challenge data will move to TCIA,
+  and it is not there yet.
+  - 1M+ labelled patches from 200+ slides (the Task 5 paper: 1,631,432 patches, 126 patients, 255
+    slides), 100,000+ validation patches without labels, 80 unlabelled level-0 .tiff images with tissue
+    masks.
+  - **WebDataset tar shards:** each sample is a `.jpg` (quality 90) and a `.cls` with one label code 0–9,
+    so one label per patch. The code order is not stated on the page; stage 1 assumes the paper's
+    order (CT PN MP NC IC WM LI DM PL, then background) and must be checked (gate A0).
+  - **A CSV maps each labelled patch to a patient (0–125) and a slide (0–254).** These IDs are
+    anonymous, not TCGA barcodes, but they make the patient split exact.
+  - Access: "temporarily not available to non-registered participants"; the challenge has closed.
+- **Not documented (checked once the data is downloaded):** patch coordinates, magnification, and the
+  class order of the label codes. The 2024 paper describes 512 × 512 px patches whose label refers to
+  the central 128 × 128 px.
 
 Three design consequences:
 1. **Overlap with our training slides is certain.** That alone does not invalidate Q1, because the SAE
-   never saw the labels. It does mean we must know which patches come from which slides (stage 1).
+   never saw the labels. It does mean we must know which TCGA slide each patch comes from (stage 3).
 2. **Any split must be by patient.** Patches from the same slide are near-duplicates, and slides of one
-   patient share tumour and staining. Without slide IDs, a patch-level split would leak. The patient is
-   the first 12 characters of the recovered TCGA barcode; stage 4 keeps all of a patient's slides in one
-   split (`--unit slide` is the fallback).
+   patient share tumour and staining, so a patch-level split would leak. Stage 4 uses the organisers'
+   patient IDs when the release has them (2026), otherwise the first 12 characters of the recovered
+   TCGA barcode, and keeps all of a patient's slides in one split (`--unit slide` is the fallback).
 3. **Magnification must be matched** to our tiles: 256 px at 0.5 µm/px (20×), resized to 224.
 
 ## Pipeline
@@ -76,10 +88,10 @@ Stages 0–6 are written (see "Running stages 0–6" below); 7–10 are not yet.
 | Stage | What | New or reused code | TACC |
 |---|---|---|---|
 | **0 download** | Pull the release with `synapseclient` using a personal access token kept in `~/.synapseConfig` on TACC (`chmod 600`, never in the repo). MD5 check, unpack to `$WORK/brats_path/raw/` | `scripts/brats_download.py` | login node |
-| **1 inventory** | File naming, labels per patch (table, folder or file name), class counts, multi-label share, image sizes, PNG vs JPEG, TCGA barcodes in names | `scripts/brats_inventory.py` | `gg` |
+| **1 inventory** | Patches from tar shards (byte offsets, nothing unpacked) or image folders; labels from `.cls` codes, a table, folder or file name; organiser patient and slide IDs; class and code counts, image sizes | `scripts/brats_inventory.py` | `gg` |
 | **2 embed** | Central crop of the same physical field as our tiles → Virchow2 CLS (+ mean patch), UNI2-h, CONCH; one array job per encoder; parity check against TRIDENT features | `scripts/brats_embed.py` | `gh` array |
 | **3 provenance** | Recover each patch's TCGA slide, location and our split (see below) | `scripts/brats_provenance.py` | `gh` |
-| **4 split** | Slides → *select* / *report* (and *guide* for Q4), stratified by class mix | `scripts/brats_split.py` | CPU |
+| **4 split** | Patients → *select* / *report* (and *guide* for Q4), stratified by class mix | `scripts/brats_split.py` | CPU |
 | **5 concepts** | SAE codes for every patch with the three seed SAEs per encoder | `scripts/brats_concepts.py` | `gh` |
 | **6 align** | Q1/Q2 statistics | `scripts/brats_align.py` | CPU |
 | **7 name** | CONCH zero-shot scores of the nine classes, for patches and for each concept's top tiles | new `scripts/brats_conch.py` | `gh` |
@@ -90,14 +102,18 @@ Stages 0–6 are written (see "Running stages 0–6" below); 7–10 are not yet.
 ### Stage 3: provenance recovery (the key enabler)
 
 All patches come from TCGA slides whose tiles we have already embedded, so each patch can be matched
-back to its slide by nearest-neighbour search. This needs no metadata from the organisers.
+back to its slide by nearest-neighbour search. This needs no metadata from the organisers. With the
+2026 organiser slide IDs it is no longer needed for the split, but it is still the only way to know
+whether the SAE trained on a patch's slide, and where on the slide the patch lies.
 
 - **Method:** take each patch's Virchow2 class token from stage 2 and search the TCGA part of the
   embedding store for its nearest tiles (exact cosine search on the GPU).
   - A match counts when the top-1 cosine is above τ **and** most of the top 10 neighbours come from one
     slide.
-  - Each slide is then decided by a majority vote over all its patches. Patch naming or clustering
-    groups patches by slide, if the file names allow that.
+  - Each organiser slide is then decided by a majority vote over its assigned patches
+    (`organiser_slide_votes.csv`), which also labels patches that did not pass τ on their own. Checks
+    in `summary.json`: vote shares, organiser slides that land on the same TCGA slide (should be
+    none), organiser patients whose slides vote for different TCGA patients (should be none).
   - UNI2 features (1,702 slides) are the fallback for slides that have no Virchow2 features.
 - **Calibrating τ with a null:** the TCGA slide images are no longer on TACC, so shifted tiles
   cannot be cut. Instead, store tiles are searched with their whole slide left out. Their best cosine
@@ -106,7 +122,7 @@ back to its slide by nearest-neighbour search. This needs no metadata from the o
 - **The magnification also falls out of this** (`submit.sh brats-pilot`). Matching 2,000 patches at
   the 0.5 and the 0.25 µm/px interpretation tells us which one is right: the higher assigned share wins.
 - **What we get:**
-  - a slide ID per patch, so the split is by slide;
+  - a TCGA slide ID per patch (and so a patient for the split when the release has no IDs);
   - our SAE split for that slide, so results can be reported separately for patches from slides the
     SAE trained on and slides it never saw;
   - a location, so concepts can be mapped on the slide for review.
@@ -262,8 +278,8 @@ features must be ≥ 0.99, separately for Virchow2 and UNI2. Optionally compare 
 
 | Gate | Check | Pass rule |
 |---|---|---|
-| **A0** | Inventory | Class counts and labels-per-patch known; µm/px estimated |
-| **P1** | Provenance | τ at the 99th percentile of the own-slide-left-out null; ≥ 90% of patches assigned to a slide |
+| **A0** | Inventory | Class counts and labels-per-patch known; the label-code order confirmed from the release notes (per-code counts match the published class counts); µm/px estimated |
+| **P1** | Provenance | τ at the 99th percentile of the own-slide-left-out null; ≥ 90% of patches assigned to a slide, or (2026, organiser slide IDs) ≥ 90% of organiser slides voted with share ≥ 0.9 and no two organiser slides on one TCGA slide |
 | **E1** | Embedding parity | Cosine ≥ 0.99 to TRIDENT on 2,000 tiles |
 | **G10** | Alignment | For PN, NC and MP: a seed-stable concept with *report*-slide AUROC ≥ 0.85, within 0.1 of the raw probe |
 | **G10b** | Not a slide effect | Those concepts keep within-slide AUROC ≥ 0.75 |
@@ -311,9 +327,11 @@ From the repository root on Vista, after `git pull`:
 
 ```bash
 bash slurm/submit.sh brats-models                                        # once: Virchow2 + UNI2-h weights
-BRATS_ENTITY=syn64377310 DOWNLOAD_ARGS=--list bash slurm/submit.sh brats-download
-BRATS_ENTITY=<id from the listing> DOWNLOAD_ARGS="--unzip" bash slurm/submit.sh brats-download
+BRATS_ENTITY=syn74274097 DOWNLOAD_ARGS=--list bash slurm/submit.sh brats-download      # BraTS 2026 project
+BRATS_ENTITY=<Task 5 folder id from the listing> bash slurm/submit.sh brats-download   # tars stay packed
 bash slurm/submit.sh brats-inventory                                     # then read $OUTPUT_ROOT/brats/inventory.json
+# if the release notes give another code order:
+#   INVENTORY_ARGS="--class-order <code 0>,<code 1>,...,BG" bash slurm/submit.sh brats-inventory
 ENCODER=virchow2 bash slurm/submit.sh brats-parity
 ENCODER=uni2 bash slurm/submit.sh brats-parity                           # gate E1 for both
 bash slurm/submit.sh brats-pilot                                         # 0.5 vs 0.25 um/px; set UM_PER_PX
@@ -335,5 +353,14 @@ slides. The encoder was replaced by `--dry-run`. Results:
   passed τ);
 - with shuffled labels, report AUCs fell back to 0.46–0.59 while select AUCs stayed inflated at
   0.56–0.67. This shows why choosing and reporting use different slides.
+
+**Second dry run, 2026 layout (synthetic):** 3 WebDataset shards (397 labelled 512 px JPEG patches
+with `.cls` codes) from 8 fake TCGA slides of 4 patients, a patch → patient/slide CSV with shuffled
+anonymous slide numbers, an unlabelled validation shard and a large `.tif`. Inventory read the
+shards by offset (validation recognised, the `.tif` listed and not taken as patches), embedding read
+the patches from inside the tars, provenance assigned 100% and the organiser-slide vote matched the
+true TCGA slide for every patch (no shared slides, no patient conflicts), the split kept each patient
+in one split, and alignment reported AUCs for SAE-train and held-out patches separately. The fake
+slides are far easier to tell apart than real ones, so this tests the plumbing, not P1.
 
 Not yet tested: Synapse, the real encoders and parity (needs TACC), and real data volumes.

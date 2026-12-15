@@ -17,6 +17,14 @@ tiles come from one slide). Coherence check: patches of one source slide should 
 slide, so summary.json describes patches per assigned slide; with slide_hint in patches.parquet (a
 TCGA barcode in the file names) the assignment is also checked against the hint.
 
+With the organisers' slide IDs (BraTS 2026, stage 1 columns slide / patient), each organiser slide is
+assigned by majority vote over its assigned patches: vote_slide_id, vote_share, vote_n and
+sae_split_vote (the store split of the voted slide) for every patch of that slide, including patches that
+were not assigned on their own. summary.json "organiser_check" says how clean that is: vote shares,
+organiser slides that share a TCGA slide (should be none), and organiser patients whose slides vote
+for more than one TCGA patient (should be none). Gate P1 then also has a slide form: >= 90% of
+organiser slides with vote_share >= 0.9 and vote_n >= --min-vote.
+
 Magnification: run stage 2 --sample at 0.5 and 0.25 um/px, run this on both (--out per run) and keep
 the resolution with the higher assigned share and top1_cos (summary.json).
 
@@ -30,7 +38,7 @@ import polars as pl
 import torch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from brats_common import load_embeddings
+from brats_common import load_embeddings, patient_of
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("--patches", required=True, type=pathlib.Path)
@@ -42,6 +50,7 @@ p.add_argument("--tiles-dir", type=pathlib.Path, help="DATA_ROOT/tiles, for the 
 p.add_argument("--out", required=True, type=pathlib.Path)
 p.add_argument("--k", type=int, default=10)
 p.add_argument("--min-agree", type=float, default=0.5)
+p.add_argument("--min-vote", type=int, default=20, help="assigned patches an organiser slide needs for gate P1 (slides)")
 p.add_argument("--max-wrong", type=float, default=0.01)
 p.add_argument("--calib", type=int, default=20000)
 p.add_argument("--ref-chunk", type=int, default=1_000_000)
@@ -171,7 +180,38 @@ if a.tiles_dir:
     res = res.with_columns(x=pl.Series(xs), y=pl.Series(ys))
 hint = patches["slide_hint"].gather(rows)
 res = res.with_columns(slide_hint=hint)
+org_check = None
+if "slide" in patches.columns and patches["slide"].gather(rows).is_not_null().any():
+    res = res.with_row_index("_i").with_columns(org_slide=patches["slide"].gather(rows),
+                                                org_patient=patches["patient"].gather(rows))
+    split_of_slide = dict(res.select("slide_id", "sae_split").unique().iter_rows())
+    asg_org = res.filter(pl.col("assigned") & pl.col("org_slide").is_not_null())
+    vote = (asg_org.group_by("org_slide", "slide_id").len().sort(["org_slide", "len"], descending=[False, True])
+            .group_by("org_slide", maintain_order=True)
+            .agg(pl.col("slide_id").first().alias("vote_slide_id"),
+                 (pl.col("len").first() / pl.col("len").sum()).alias("vote_share"),
+                 pl.col("len").sum().alias("vote_n")))
+    vote = vote.with_columns(sae_split_vote=pl.col("vote_slide_id").replace_strict(split_of_slide, default=None))
+    res = res.join(vote, on="org_slide", how="left").sort("_i").drop("_i")
+    org_slides = res["org_slide"].drop_nulls().n_unique()
+    good = vote.filter((pl.col("vote_share") >= 0.9) & (pl.col("vote_n") >= a.min_vote))
+    shared = vote.group_by("vote_slide_id").len().filter(pl.col("len") > 1)
+    pv = res.filter(pl.col("org_patient").is_not_null() & pl.col("vote_slide_id").is_not_null()) \
+        .select("org_patient", "vote_slide_id").unique()
+    pv = pv.with_columns(tcga_patient=pl.col("vote_slide_id").map_elements(patient_of, return_dtype=pl.Utf8))
+    multi = pv.group_by("org_patient").agg(pl.col("tcga_patient").n_unique().alias("k")).filter(pl.col("k") > 1)
+    org_check = {
+        "organiser_slides": int(org_slides), "voted_slides": vote.height,
+        "vote_share_median": float(vote["vote_share"].median()) if vote.height else None,
+        "slides_vote_share_ge_0.9_and_n_ge_min_vote": good.height,
+        "organiser_slides_sharing_a_tcga_slide": int(shared["len"].sum()) if shared.height else 0,
+        "organiser_patients_with_several_tcga_patients": multi.height,
+        "voted_slides_by_sae_split": {str(k): int(v) for k, v in vote.group_by("sae_split_vote").len().iter_rows()},
+        "gate_P1_slides_pass": bool(org_slides and good.height >= 0.9 * org_slides),
+    }
 a.out.mkdir(parents=True, exist_ok=True)
+if org_check:
+    vote.write_csv(a.out / "organiser_slide_votes.csv")
 res.write_parquet(a.out / "provenance.parquet")
 
 asg = res.filter(pl.col("assigned"))
@@ -190,7 +230,7 @@ summary = {
     "slides_found": int(asg["slide_id"].n_unique()),
     "assigned_by_sae_split": {k: int(v) for k, v in zip(*np.unique(asg["sae_split"].to_numpy(), return_counts=True))},
     "slides_by_sae_split": {s: int(asg.filter(pl.col("sae_split") == s)["slide_id"].n_unique()) for s in ("train", "val", "test")},
-    "hint_check": hint_check, "gate_P1_pass": bool(assigned.mean() >= 0.9),
+    "hint_check": hint_check, "organiser_check": org_check, "gate_P1_pass": bool(assigned.mean() >= 0.9),
     "seconds": time.time() - t_start,
 }
 (a.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

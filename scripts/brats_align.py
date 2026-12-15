@@ -219,8 +219,11 @@ Yr, ur, sr = Y[is_rep], unit[is_rep].astype(str), slide[is_rep].astype(str)
 boot = UnitBootstrap(ur, a.n_boot, a.seed)
 sae_split = None
 if a.provenance:
-    pv = pl.read_parquet(a.provenance, columns=["row", "sae_split", "assigned"])
-    m = {r: s for r, s, ok in pv.iter_rows() if ok}
+    pv = pl.read_parquet(a.provenance)
+    if "sae_split_vote" in pv.columns:     # organiser slides voted onto a TCGA slide (BraTS 2026): every patch
+        m = {r: s for r, s in pv.select("row", "sae_split_vote").iter_rows() if s is not None}
+    else:
+        m = {r: s for r, s, ok in pv.select("row", "sae_split", "assigned").iter_rows() if ok}
     sae_split = np.array([m.get(r) for r in prow[is_rep]], dtype=object)
 
 C = len(CLASSES)

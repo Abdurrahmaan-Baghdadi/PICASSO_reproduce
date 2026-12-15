@@ -194,7 +194,7 @@ EOF
 
   brats-download)
     # Login node: stage 0 of docs/brats_path_plan.md. Needs Synapse access and a token in ~/.synapseConfig
-    # (see scripts/brats_download.py). BRATS_ENTITY: Synapse id (e.g. syn64377310); DOWNLOAD_ARGS e.g.
+    # (see scripts/brats_download.py). BRATS_ENTITY: Synapse id (e.g. syn74274097, BraTS 2026); DOWNLOAD_ARGS e.g.
     # "--list" first, then "--include '*Path*' --unzip". Long pulls: run inside tmux or screen.
     need BRATS_ENTITY
     set +u; source "$CONDA_SH"; conda activate "$CONDA_ENV"; set -u

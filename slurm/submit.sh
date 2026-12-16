@@ -12,6 +12,7 @@
 # DEPEND=<job id> starts a single stage after that job succeeds.
 # BraTS-Path (docs/brats_path_plan.md): brats-download and brats-models (login node), brats-pilot,
 # brats-parity, brats (inventory -> embed -> provenance -> split -> concepts -> align) or brats-<stage>.
+# Lab sharing: sae-export packages SAE weights for UT Box (EXPORT_RUNS main|all|list; never GitHub).
 # Emb2Img (Virchow2 only, after data): emb2img-download (login node, once), emb2img-test, emb2img
 # (pairs -> merge -> train + eval), emb2img-train (resume or retrain on existing pairs).
 set -euo pipefail; cd "$(dirname "$0")/.."
@@ -191,6 +192,11 @@ EOF
       echo "dbta-$st job $J -> ${DBTA_OUT:-$OUTPUT_ROOT/dbta}"
       dep=$J
     done ;;
+
+  sae-export)
+    # Package SAE weights for the lab (scripts/export_saes.py): EXPORT_RUNS main|all|list, EXPORT_OUT, EXPORT_ARGS.
+    J=$(job -p "$CPU_PART" "$@" slurm/sae_export.sbatch)
+    echo "sae-export job $J" ;;
 
   brats-download)
     # Login node: stage 0 of docs/brats_path_plan.md. Needs Synapse access and a token in ~/.synapseConfig
